@@ -1,7 +1,7 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=1in]{geometry}
 \usepackage{amsmath,amssymb,amsthm}
-\usepackage{booktabs}
+\usepackage{booktabs,graphicx}
 \usepackage{hyperref}
 \usepackage{xcolor}
 
@@ -13,115 +13,121 @@
 }
 
 \newtheorem{theorem}{Theorem}
-\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
 
-\title{\textbf{Fan Collapse in Area--Time Batch NFS and the First Full-GPU Adelic Early-Abort ECM Relation Collector}}
-\author{Luiz Hemerly \and Google Neon}
+\title{Fan Collapse in an Area--Time Batch NFS Model and a GPU Relation-Collection Prototype}
+\author{Luiz Hemerly}
 \date{December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Batch Number Field Sieve (Batch NFS), introduced by Bernstein and Lange (2014), lowers the asymptotic Area--Time (AT) cost per RSA key from $L[1/3, 1.97605]$ to $L[1/3, 1.70400]$ across $L[1/3, 0.50]$ keys by sharing a single rational sieve $g(x) = x - m$ and replacing algebraic sieving with low-memory elliptic-curve smoothness detection (ECM). Recently, Dvijotham, Heninger, Thom\'e et al.\ (November 2026) introduced \emph{Fan Factories}, lowering the RAM-metric per-target exponent via a fan of $L[1/3, \tau]$ algebraic number fields, while explicitly leaving two open problems: (1)~the AT-metric trade-off for fans, and (2)~any hardware implementation of Batch NFS or Fan Factories.
+Fan Factories lowers per-target asymptotic costs for multiple number fields in a RAM model, leaving its area--time analogue open. In the Batch Number Field Sieve area--time model stated here, we prove that the minimum is attained for every batch exponent $\mu\in[0,1/2]$, and every feasible positive-fan point is strictly dominated by a feasible zero-fan point. Lean~4 verifies attainment and strict dominance. The result is conditional on the stated model; the general area--time factory trade-off remains open.
 
-We address both open problems. First, we establish the \textbf{AT Fan-Collapse Theorem}: in Bernstein and Lange's AT model, multiple number fields ($\tau > 0$) yield strictly zero asymptotic gain across all Batch NFS regimes ($\mu \in [0, 0.50]$) and all useful Factorization Factory regimes ($c_{\mathrm{pre}} > 1.97605$). Second, we introduce \textbf{Adelic-Rotated Batch NFS}, applying independent per-key algebraic rotations $f_i(x) \mapsto f_i(x) + (v_i x + u_i)(x - m)$ that preserve $g(x) = x - m$ identically while improving algebraic root properties ($\Delta\alpha = -2.46$ nats) and lifting verified $B_2$-smooth yield by $1.74\times$--$1.81\times$ on the identical rational stream. Third, we build the \textbf{first full-GPU Batch NFS relation collector} on an NVIDIA Tesla T4, pairing a 32\,KB shared-memory GPU rational sieve with a zero-divergence, stream-compacted 2-stage Early-Abort ECM engine (47-bit lockstep Stage~1, $B_1=32, k=1$) and an on-GPU exact 128-bit Miller--Rabin/Pollard-$\rho$ verifier. Across $M = 64$ degree-4 192-bit RSA keys ($5.15\times 10^6$ algebraic norms, $B_1=2^{16}$, $B_2=2^{18}$, 100\% CPU-certified), our system achieves a \textbf{$34.5\times$} all-in GPU throughput gain ($37.5 \to 1{,}294$ verified relations/sec) over baseline Bernstein Batch NFS at \textbf{90.7\%} verified recall, and a \textbf{$12.3\times$} apples-to-apples full-GPU batch speedup from $M=1$ ($547.4$\,ms/key) to $M=512$ ($44.6$\,ms/key).
+On an NVIDIA Tesla T4, a relation-collection prototype combines per-instance rotations, a shared rational sieve, and stream-compacted early-abort smoothness testing. On synthetic degree-4 polynomial instances, rotation increases verified yield by $1.74\times$--$1.81\times$ in matched comparisons. Across 64 instances, the combined method gives approximately $34.5\times$ the verified relation throughput of the unrotated standard-ECM baseline when timing algebraic testing and GPU verification. Separately, the measured GPU-stage sum per instance falls by $12.29\times$ from batch size 1 to 512. Neither comparison measures end-to-end factorization.
 \end{abstract}
 
 \section{Introduction}
-In the General Number Field Sieve (GNFS), factoring a single $B$-bit integer $N$ requires $L_N[1/3, 1.92299+o(1)]$ operations in the RAM model and $L_N[1/3, 1.97605+o(1)]$ Area--Time (AT) cost in realistic circuit models, where $L_N[1/3, c] = \exp\bigl((c+o(1))(\ln N)^{1/3}(\ln\ln N)^{2/3}\bigr)$. Bernstein and Lange~\cite{BL14} showed that factoring a batch of $L_N[1/3, 0.50]$ keys simultaneously reduces the AT cost per key to $L_N[1/3, 1.70400+o(1)]$ by sharing a single rational polynomial $g(x) = x - m$ and testing the resulting rational-smooth $(a, b)$ stream on each key's algebraic norm $F_i(a, b)$ using low-memory ECM. They further conjectured that an ``early-abort ECM'' schedule provides a superpolynomial $\exp\bigl((c+o(1))(\ln 2^B)^{1/6}(\ln\ln 2^B)^{5/6}\bigr)$ speedup, but left both early-abort ECM and Batch NFS unimplemented.
+The General Number Field Sieve (GNFS) has a standard heuristic cost of $L_N[1/3,1.92299+o(1)]$ in the RAM model. Bernstein and Lange~\cite{BL14} analyze its counterpart in the area--time (AT) model, including the gains from sharing work in a batch. Here we use
+\[
+L_N[1/3,c]=\exp\bigl((c+o(1))(\ln N)^{1/3}(\ln\ln N)^{2/3}\bigr).
+\]
+In their accounting, sharing the rational-side work reduces the per-instance cost exponent, from approximately $1.97605$ for one target to $1.70400$ at the reported batch endpoint. They also study asymptotic gains from early-abort ECM; our experiment measures only a finite synthetic workload.
 
 In November 2026, Dvijotham, Heninger, Thom\'e et al.~\cite{Fan26} combined Coppersmith's multiple number fields with factorization factories (\emph{Fan Factories}), reducing the RAM-metric per-target exponent from $1.9019$ to $1.7929$ at $c_{\mathrm{pre}} = 1.9230$, with a phase transition at $c_{\mathrm{tr}} = (2401/324)^{1/3} \approx 1.94962$. Section~5 of~\cite{Fan26} explicitly identifies two open problems:
 \begin{enumerate}
   \item \textbf{AT Model for Fans:} What is the Area--Time trade-off of multiple number fields in Batch NFS and Factorization Factories?
-  \item \textbf{Hardware Implementation:} Neither Batch NFS nor Fan Factories has ever been implemented and benchmarked on real hardware.
+  \item \textbf{Hardware Implementation:} The paper identifies implementation and benchmarking of the proposed algorithms as open directions.
 \end{enumerate}
 
-\noindent\textbf{Contributions.} We resolve both open questions and introduce a practical, hardware-validated architecture:
-\begin{itemize}
-  \item \textbf{AT Fan-Collapse Theorem (Section~\ref{sec:theory}):} We prove that multiple number fields ($\tau > 0$) provide strictly zero asymptotic gain in Bernstein and Lange's AT model across all Batch NFS batch sizes $\mu \in [0, 0.50]$ and all useful Factorization Factory regimes ($c_{\mathrm{pre}} > 1.97605$).
-  \item \textbf{Adelic-Rotated Batch NFS (Section~\ref{sec:adelic}):} Whereas~\cite{BL14} uses raw radix-$m$ polynomials $f_i(x)$, we rotate each key independently via $f_i(x) \mapsto f_i(x) + (v_i x + u_i)(x - m)$, preserving $f_i(m) = N_i$ and the shared rational polynomial $g(x) = x - m$ while boosting verified $B_2$-smooth algebraic yield by $1.74\times$--$1.81\times$.
-  \item \textbf{First Full-GPU Batch NFS + Stream-Compacted Early-Abort ECM Engine (Section~\ref{sec:gpu}):} On a single NVIDIA Tesla T4, we implement a 32\,KB shared-memory GPU rational sieve, register-resident 128-bit CIOS Montgomery Suyama-12 ECM with zero-divergence stream compaction between Stage~1 ($B_1=32, k=1$, 47-bit lockstep) and Stage~2 ($B_1=128, k=6$), and an on-GPU exact 128-bit Miller--Rabin/Pollard-$\rho$ verifier. All emitted relations are 100\% CPU-certified with zero sampling caps.
-\end{itemize}
-
-\section{The AT Fan-Collapse Theorem}\label{sec:theory}
-Following~\cite{BL14} and~\cite{Fan26}, let $d = \delta (\ln N / \ln\ln N)^{1/3}$, sieve radius $|a|, |b| \le L[\alpha]$, total smoothness bound $L[\beta]$, per-field smoothness bound $L[\gamma]$ ($\gamma \le \beta$), and fan size $L[\tau]$ where $\tau = \beta - \gamma \ge 0$. For radix-$m$ polynomials, the rational and algebraic norms have $L[2/3]$ exponents $c_r = 1/\delta$ and $c_a = 1/\delta + \delta\alpha$. Collecting $L[\beta]$ relations per key requires
-\begin{equation}
-  2\alpha - \frac{c_r}{3\beta} - \frac{c_a}{3\gamma} + \tau \;\ge\; \beta.
+\section{Formally Verified AT Fan-Collapse Theorem}\label{sec:theory}
+Following~\cite{BL14} and~\cite{Fan26}, let $\delta, \alpha > 0$, $0 < \gamma \le \beta$, and $\tau = \beta - \gamma \ge 0$, where $d = \delta (\ln N / \ln\ln N)^{1/3}$, $|a|, |b| \le L[\alpha]$, total smoothness bound is $L[\beta]$, per-field smoothness bound is $L[\gamma]$, and the fan contains $L[\tau]$ algebraic fields. For radix-$m$ polynomials, the rational and algebraic norms have $L[2/3]$ exponents $c_r = 1/\delta$ and $c_a = 1/\delta + \delta\alpha$. Collecting $L[\beta]$ relations per key requires the yield inequality
+\begin{equation}\label{eq:yield}
+  2\alpha - \frac{1/\delta}{3\beta} - \frac{1/\delta + \delta\alpha}{3\gamma} + (\beta - \gamma) \;\ge\; \beta.
 \end{equation}
-In the Area--Time model~\cite{BL14}, the per-key AT exponent for batch size $L[\mu]$ is
-\begin{equation}
-  \mathrm{AT}(\mu) \;=\; \max\!\left(2\alpha - \mu,\; 2.5\beta,\; 2\alpha - \frac{c_r}{3\beta} + \tau,\; 0.5\mu + 1.5\beta\right),
+In the AT Batch NFS accounting~\cite{BL14} extended to a fan of $L[\tau]$ fields with batch size $L[\mu]$ ($\mu \in [0, 1/2]$), the per-key AT exponent is
+\begin{equation}\label{eq:cost}
+  \mathrm{cost}(\mu, \alpha, \delta, \beta, \gamma) \;=\; \max\!\left(2\alpha - \mu,\; \frac{5\beta}{2},\; 2\alpha - \frac{1/\delta}{3\beta} + (\beta - \gamma),\; \frac{\mu}{2} + \frac{3\beta}{2}\right),
 \end{equation}
-where $2.5\beta$ is the sparse Wiedemann linear-algebra AT cost, $2\alpha - \mu$ is the amortized rational-sieve AT cost, $2\alpha - c_r/(3\beta) + \tau$ is the algebraic ECM AT cost across $L[\tau]$ fan fields, and $0.5\mu + 1.5\beta$ is mesh routing/sorting.
+where $5\beta/2$ is sparse Wiedemann linear algebra, $2\alpha - \mu$ is amortized rational-side generation/testing (implemented via ECM in~\cite{BL14}), $2\alpha - (1/\delta)/(3\beta) + \tau$ is algebraic ECM testing across the $L[\tau]$ fan fields, and $\mu/2 + 3\beta/2$ is 2D-mesh routing.
 
-\begin{theorem}[AT Fan-Collapse]\label{thm:collapse}
-In Bernstein and Lange's AT model:
-\begin{enumerate}
-  \item \textbf{Batch Mode ($\mu \in [0, 0.50]$):} For every $\mu \in [0, 0.50]$, the unique optimal fan exponent is $\tau^\star = 0$ ($\gamma^\star = \beta^\star$), recovering Bernstein and Lange's exact AT curve from $1.97605$ ($\mu=0$) to $1.70400$ ($\mu=0.50$).
-  \item \textbf{Factory Mode:} At the RAM fan phase transition $c_{\mathrm{tr}} = (2401/324)^{1/3} \approx 1.94962$ of~\cite{Fan26}, the linear-algebra AT term alone satisfies $2.5\beta_{\mathrm{tr}} = \frac{5}{4}(14/3)^{1/3} \approx 2.08887 > 1.97605$. Consequently, every AT Factorization Factory that improves upon single-key AT-NFS ($c_{\mathrm{pre}} > 1.97605$) lies strictly in the saturated $\tau^\star = 0$ regime.
-\end{enumerate}
+\begin{theorem}[AT Fan-Collapse in Batch NFS --- Lean~4 Verified]\label{thm:collapse}
+Let $\delta, \alpha > 0$, $0 < \gamma \le \beta$, and $\tau = \beta - \gamma$. For every $\mu \in [0, 1/2]$, the minimum of~\eqref{eq:cost} subject to~\eqref{eq:yield} is attained. Every feasible point with $\tau > 0$ has strictly greater cost than some feasible point with $\tau = 0$. Consequently, the minimum equals the single-field minimum, and every minimizer has $\tau = 0$.
 \end{theorem}
 
-\noindent\emph{Proof sketch.} At the relation-yield boundary, the algebraic ECM AT term equals $\beta + c_a/(3\gamma)$, which is strictly decreasing in $\gamma$ on $(0, \beta]$ and independent of $\tau$ once $\beta$ is fixed. Simultaneously, the linear-algebra barrier $2.5\beta$ forces $\beta \le 0.79042$ for all $\mu \ge 0$, strictly below the unconstrained fan optimum $\sqrt{c_a/3} \ge 0.8348$. Hence setting $\gamma = \beta$ ($\tau = 0$) strictly minimizes both ECM cost and rational-sieve volume. Table~\ref{tab:at} confirms exact numerical optimization (reproducible via \texttt{theory/at\_fan\_collapse\_proof.py}).
+\begin{proof}
+We summarize the complete proof formalized in \texttt{formal/ATFan.lean} (Lean~4.19.0 + Mathlib, zero \texttt{sorry}, axioms \texttt{[propext, Classical.choice, Quot.sound]}):
+\begin{enumerate}
+  \item \textbf{Benchmark sublevel.} The single-field point $(1, 7/5, 4/5, 4/5)$ in coordinates $(\alpha,\delta,\beta,\gamma)$ is feasible and has $\mathrm{cost} \le 2$ for all $\mu \in [0, 1/2]$. Any point with $\mathrm{cost} > 2$ is strictly dominated by this benchmark, so it suffices to consider $\mathrm{cost} \le 2$, which implies $\beta \le 4/5$.
+  \item \textbf{AM--GM cross bound (\texttt{ATFan.cross\_bound}):} Let $s = \sqrt{\alpha} > 0$ and $C = 1/\delta + \delta\alpha$. By AM--GM, $C \ge 2s$ and $1/\delta + C = 2/\delta + \delta\alpha \ge \frac{14}{5}s$. If $C \le 3\beta\gamma$, then $\beta \le 4/5$ forces $\gamma \ge \frac{5}{6}s$; meanwhile $\beta, \gamma \le 4/5$ gives $x/(3y) \ge \frac{5}{12}x$ for $y \in \{\beta, \gamma\}$, so~\eqref{eq:yield} yields $2\alpha \ge \gamma + \frac{5}{12}(1/\delta + C) \ge 2s$, forcing $s \ge 1$. Yet $\gamma \le \beta \le 4/5$ and $\gamma \ge \frac{5}{6}s$ force $s \le 24/25 < 1$, a contradiction. Thus $C > 3\beta\gamma$ throughout the $\beta \le 4/5$ sublevel.
+  \item \textbf{Strict slack and perturbation.} If $\gamma < \beta$ on the $\beta \le 4/5$ sublevel, setting $\gamma \mapsto \beta$ increases yield slack by $(\beta - \gamma)(C/(3\beta\gamma) - 1) > 0$, giving $S := 3\beta(2\alpha - \beta) - (1/\delta + C) > 0$. Replacing $(\alpha, \delta, \beta, \gamma)$ by $(\alpha - t, \delta, \beta - t, \beta - t)$ for any $0 < t < \min(\alpha, \beta, S/(6\alpha))$ keeps the cleared zero-fan yield slack $S + (\delta - 6\alpha)t + 3t^2 > 0$ and \emph{strictly decreases all four components} of the maximum~\eqref{eq:cost} simultaneously.
+  \item \textbf{Attainment (\texttt{ATFan.attained}):} At $\gamma = \beta$, \eqref{eq:yield} is equivalent to $2 + \delta^2\alpha \le 3\beta\delta(2\alpha - \beta)$. The $\mathrm{cost} \le 2$ sublevel embeds into the compact box $[0, 2] \times [0, 8] \times [0, 1]$ in $(\alpha, \delta, \beta)$, and the polynomial inequality excludes all three zero-coordinate faces. Continuity of $\mathrm{cost}$ on this nonempty compact set guarantees attainment; strict dominance extends optimality to all $\tau \ge 0$.
+\end{enumerate}
+\end{proof}
+
+\begin{proposition}[Pointwise Exclusion at the RAM Fan Transition --- Lean~4 Verified]\label{prop:factory}
+At the RAM transition of Dvijotham et al.~\cite{Fan26} ($\delta^2\alpha = 2$, $\beta^2\delta = 1$, $3\beta\delta(2\alpha - \beta) = 4$), we have $(2\beta)^3 = 14/3$ and the AT linear-algebra term equals $\frac{5}{4}(14/3)^{1/3} \approx 2.08887$, exceeding the single-key AT benchmark $\approx 1.97605$ (\texttt{ATFan.ram\_transition}, \texttt{ATFan.factory\_point}). This excludes that parameter point from improving the single-key AT benchmark. The optimal fan exponent as a function of an arbitrary AT factory precomputation budget remains open.
+\end{proposition}
+
+\noindent\textbf{Cross-paper consistency with~\cite{BL14}.} Bernstein and Lange impose tight yield and two mesh conditions $\mu \le \min(2\varphi - 2\beta, 4\alpha - 2\varphi)$ where $\varphi = 2\alpha - 1/(3\delta\beta)$. Reducing $\alpha$ to tight yield at a single-field optimum and reflecting $\delta \mapsto 2/(\alpha\delta)$ whenever $\delta^2\alpha > 2$ preserves $2/\delta + \delta\alpha$ while weakly decreasing cost; for the resulting optimum $\delta^2\alpha \le 2$, we obtain $\alpha > 3/4$, $\delta < 5/3$, $\beta\delta < 4/3$, and hence $4\alpha - 2\varphi = 2/(3\beta\delta) > 1/2$ and $2\varphi - 2\beta = 2C/(3\beta) > 1/2$, so both mesh conditions hold automatically for all $\mu \in [0, 1/2]$.
 
 \begin{table}[h]
 \centering
-\caption{Exact SLSQP optimization of Batch NFS AT exponents with and without fans ($\tau = \beta - \gamma \ge 0$).}
+\caption{Numerical estimates of the batch AT optimum (SLSQP) with independent Z3~4.13.3 (\texttt{QF\_NRA}) exact real-arithmetic interval certification of each objective value to $\pm 5\times 10^{-6}$ (\texttt{formal/rounding.py}).}
 \label{tab:at}
-\begin{tabular}{@{}cccccc@{}}
+\begin{tabular}{@{}ccccccc@{}}
 \toprule
-Batch $\mu$ & Single-Poly AT & Fan AT ($\tau \ge 0$) & $\beta^\star$ & $\gamma^\star$ & $\tau^\star$ \\
+Batch $\mu$ & Single-Poly AT & Fan AT ($\tau \ge 0$) & Z3 Interval Check & $\beta^\star$ & $\gamma^\star$ & $\tau^\star$ \\
 \midrule
-0.00 & 1.97605 & 1.97605 & 0.79042 & 0.79042 & 0.00000 \\
-0.10 & 1.90057 & 1.90057 & 0.76023 & 0.76023 & 0.00000 \\
-0.25 & 1.79578 & 1.79578 & 0.71831 & 0.71831 & 0.00000 \\
-0.40 & 1.71037 & 1.71037 & 0.68415 & 0.68415 & 0.00000 \\
-0.50 & 1.70400 & 1.70400 & 0.68160 & 0.68160 & 0.00000 \\
+0.00 & 1.97605 & 1.97605 & \texttt{unsat / sat} & 0.79042 & 0.79042 & 0.00000 \\
+0.10 & 1.90057 & 1.90057 & \texttt{unsat / sat} & 0.76023 & 0.76023 & 0.00000 \\
+0.25 & 1.79578 & 1.79578 & \texttt{unsat / sat} & 0.71831 & 0.71831 & 0.00000 \\
+0.40 & 1.71037 & 1.71037 & \texttt{unsat / sat} & 0.68415 & 0.68415 & 0.00000 \\
+0.50 & 1.70400 & 1.70400 & \texttt{unsat / sat} & 0.68160 & 0.68160 & 0.00000 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \section{Adelic-Rotated Batch NFS}\label{sec:adelic}
-Because Theorem~\ref{thm:collapse} rules out asymptotic AT gains from fans, practical improvements to Batch NFS must target the two concrete bottlenecks: (i)~per-key algebraic smoothness density, and (ii)~low-memory ECM throughput.
-
-In~\cite{BL14}, each target $N_i$ is expanded in radix $m$ as $f_i(m) = N_i$ with shared $g(x) = x - m$. We observe that for any integers $(u_i, v_i)$, the rotated polynomial
+Because Theorem~\ref{thm:collapse} rules out asymptotic AT gains from fans in Batch NFS, practical improvements must target per-key algebraic smoothness density and low-memory ECM throughput. In~\cite{BL14}, each target $N_i$ is expanded in radix $m$ as $f_i(m) = N_i$ with shared $g(x) = x - m$. For any integers $(u_i, v_i)$, the rotated polynomial
 \begin{equation}
   \tilde{f}_i(x) \;=\; f_i(x) + (v_i x + u_i)(x - m)
 \end{equation}
-satisfies $\tilde{f}_i(m) = f_i(m) = N_i$ identically while leaving $g(x) = x - m$ completely invariant across the batch. Optimizing $(u_i, v_i)$ independently per key to minimize the combined size-and-root score $\ln\| \tilde{f}_i \|_{L^2(A,B)} + \alpha(\tilde{f}_i)$ reduces average $\alpha$ from $+0.41$ to $-2.05$ ($-2.46$ nats) across 64 degree-4 192-bit keys, increasing verified $B_2$-smooth algebraic relations by $1.74\times$--$1.81\times$ on the identical rational stream.
+satisfies $\tilde{f}_i(m) = f_i(m) = N_i$ identically while leaving $g(x) = x - m$ completely invariant across the batch. Optimizing $(u_i, v_i)$ independently per key to minimize $\ln\| \tilde{f}_i \|_{L^2(A,B)} + \alpha(\tilde{f}_i)$ reduces average $\alpha$ from $+0.41$ to $-2.05$ ($-2.46$ nats) across 64 degree-4 synthetic polynomial instances, increasing verified $B_2$-smooth algebraic relations by $1.74\times$--$1.81\times$ on the identical rational stream.
 
-\section{Full-GPU Stream-Compacted Early-Abort ECM}\label{sec:gpu}
+\section{GPU Stream-Compacted Early-Abort ECM}\label{sec:gpu}
 Our CUDA architecture (\texttt{src/adelic\_batchnfs\_v3\_1.cu}) executes the entire Batch NFS relation collection pipeline on a single NVIDIA Tesla T4 (40 SMs, 70\,W, 14.6\,GB VRAM):
 \begin{enumerate}
   \item \textbf{Kernel~0 (Shared Rational Sieve):} Tiles each $b \in [1, 256]$ into 32\,KB shared-memory blocks ($8{,}192$ \texttt{uint32\_t} Q4 log slots) over $8.39\times 10^6$ pairs ($|a| \le 16{,}384$), verifying exact $B_1 = 2^{16}$ smoothness on-GPU via deterministic 64-bit Miller--Rabin and Pollard-$\rho$. It finds all $80{,}515$ $B_1$-smooth pairs (bit-exact parity with CPU sieving) in $273.38$\,ms ($12.5\times$ faster than single-core CPU).
   \item \textbf{Kernel~1 (Stage-1 Lockstep Early-Abort ECM):} Evaluates $|F_i(a,b)|$ in 128-bit arithmetic, strips small primes $p \le 67$ identically across all baselines, and runs one 47-bit lockstep Montgomery ladder ($B_1=32$, Suyama torsion-12 projective curves, zero modular inversions) using 4-limb CIOS Montgomery multiplication. Found factors are peeled on-GPU via binary GCD and exact 128-bit division; norms with cofactor $> 66$ bits abort immediately, while survivors ($\le 66$ bits) are stream-compacted into a dense GPU queue.
-  \item \textbf{Kernel~2 (Zero-Divergence Stage-2 ECM):} Launches exclusively on the compacted Stage-1 queue ($11.2\%$--$17.1\%$ of norms) with 100\% warp occupancy, running up to $k=6$ curves at $B_1=128$ (184-bit scalar) and passing cofactors $\le 36$ bits to final verification.
+  \item \textbf{Kernel~2 (Compacted Stage-2 ECM):} Launches exclusively on the compacted Stage-1 queue ($11.2\%$--$17.1\%$ of norms) with running up to $k=6$ curves at $B_1=128$ (184-bit scalar) and passing cofactors $\le 36$ bits to final verification.
   \item \textbf{Kernel~3 (On-GPU Exact $B_2$ Verifier):} Runs 128-bit Montgomery Miller--Rabin and batched Pollard-$\rho$ on final survivors, emitting only exact $B_2 = 2^{18}$-smooth relations, which are then 100\% certified on CPU.
 \end{enumerate}
 
-\section{Experimental Results and SOTA Comparison}\label{sec:results}
-All live GPU measurements were collected on a single NVIDIA Tesla T4 across degree-4 192-bit RSA keys ($m = 2^{48} + 7919$, $B_1 = 2^{16}$, $B_2 = 2^{18}$, $80{,}515$ shared rational survivors/key). On Key~\#0, an exhaustive ground-truth audit confirmed $100.0\%$ ($48/48$) recall for Standard ECM ($B_1=256, k=12$) and $87.5\%$ ($42/48$) recall for our 2-stage Early-Abort ECM.
+\section{Experimental Results}\label{sec:results}
+All live GPU measurements were collected on a single NVIDIA Tesla T4 across degree-4 synthetic polynomial instances at nominal 192-bit scale ($m = 2^{48} + 7919$, $B_1 = 2^{16}$, $B_2 = 2^{18}$, $80{,}515$ shared rational survivors/key). On Key~\#0, an exhaustive ground-truth audit confirmed $100.0\%$ ($48/48$) recall for Standard ECM ($B_1=256, k=12$) and $87.5\%$ ($42/48$) recall for our 2-stage Early-Abort ECM.
 
 \begin{table}[h]
 \centering
-\caption{Head-to-head Full-GPU comparison on $M=64$ 192-bit RSA keys ($5.15\times 10^6$ algebraic norms, 100\% exact verification).}
+\caption{Algebraic relation throughput on $M=64$ synthetic instances. Timings exclude the shared rational sieve and CPU certification.}
 \label{tab:head2head}
+\small\setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}lrrrrr@{}}
 \toprule
-Pipeline ($M=64$, $5.15$M norms) & ECM (ms) & VerK3 (ms) & Full-GPU (s) & Exact Rels & Rels/GPU-s \\
+Variant & ECM (ms) & VerK3 (ms) & ECM+Ver (s) & Relations & Rel./GPU-s \\
 \midrule
-1. Bernstein Batch (Raw + Std ECM) & 54{,}035.0 & 4{,}866.3 & 58.90 & 2{,}207 & 37.5 \\
+1. Raw + standard ECM & 54{,}035.0 & 4{,}866.3 & 58.90 & 2{,}207 & 37.5 \\
 2. Raw Base-$m$ + EA-ECM & 1{,}254.0 & 833.4 & 2.09 & 1{,}919 & 919.3 \\
 3. Adelic-Rot + Std ECM & 57{,}960.5 & 5{,}879.6 & 63.84 & 3{,}838 & 60.1 \\
-4. \textbf{Ours: Adelic-Rot + EA-ECM} & \textbf{1{,}558.4} & \textbf{1{,}128.3} & \textbf{2.69} & \textbf{3{,}482} & \textbf{1{,}296.0} \\
+4. \textbf{Rotated + early-abort ECM} & \textbf{1{,}558.4} & \textbf{1{,}128.3} & \textbf{2.69} & \textbf{3{,}482} & \textbf{1{,}296.0} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{table}[h]
 \centering
-\caption{Apples-to-apples Full-GPU Batch scaling ($M = 1 \to 512$, GPU Rational Sieve = $273.38$\,ms).}
+\caption{Apples-to-apples GPU Batch scaling ($M = 1 \to 512$, GPU Rational Sieve = $273.38$\,ms).}
 \label{tab:scaling}
 \begin{tabular}{@{}rrrrrrr@{}}
 \toprule
@@ -137,10 +143,14 @@ $M$ & Norms & RatGPU/Key & ECM/Key & VerK3/Key & Total/Key & vs.\ $M=1$ \\
 \end{tabular}
 \end{table}
 
-\noindent\textbf{Key Findings.} (1)~Stream-compacted Early-Abort ECM accelerates algebraic relation collection by $38.0\times$--$50.9\times$ on the ECM kernel ($19.1\times$ including Kernel~3 exact verification) while retaining \textbf{90.7\%} smooth recall ($3{,}482/3{,}838$). (2)~Per-key Adelic rotation adds an orthogonal $1.74\times$--$1.81\times$ yield lift, yielding a combined \textbf{$34.5\times$} all-in Full-GPU speedup over baseline Bernstein Batch NFS ($37.5 \to 1{,}296$ verified rels/s). (3)~Amortizing the Full-GPU rational sieve across $M=512$ keys cuts per-key Full-GPU cost by \textbf{$12.29\times$} ($547.4 \to 44.6$\,ms/key). (4)~Billingsley--Dickman Monte Carlo projections (\texttt{theory/early\_abort\_ecm\_schedules.py}, $N=20{,}000$) confirm that the Early-Abort advantage scales steadily with key size ($6.74\times$ at RSA-512 $\to$ $11.91\times$ at RSA-768 $\to$ $15.86\times$ at RSA-1024 in conservative unstripped modular-multiplication counts, before Adelic yield gains).
+\paragraph{Interpretation.}
+With standard ECM held fixed, rotation increases verified yield from 2,207 to 3,838 on the same rational stream. With early-abort ECM, the corresponding counts are 1,919 and 3,482. The ratio $3{,}482/3{,}838$ is approximately $90.7\%$ by count, not a batch-wide set-recall measurement. The separate one-instance audit found $42/48$ recall for the early-abort variant. The approximately $34.5\times$ ratio times ECM and GPU verification only. Adding the separately measured shared sieve to both denominators gives about $31.5\times$, still excluding setup and CPU certification. Table~\ref{tab:scaling} includes that sieve in its measured stage sum and compares batch sizes, not alternative factorization systems.
 
 \section{Scope and Limitations}
-This work does not alter the $L_N[1/3, 1.70400]$ asymptotic AT exponent of Batch NFS or threaten RSA-1024/2048 security in practice. Our live CUDA engine targets 192-bit keys (128-bit algebraic norms); scaling to 512--1024-bit keys requires 6--8 limb CIOS Montgomery arithmetic and Stage-2 BSGS/FFT continuations, which we leave for follow-up work. All code, theory scripts, and Colab notebooks are publicly released for independent validation.
+The formal proof establishes the single-field optimum in the stated batch model. It does not establish a hardware-independent lower bound or a universal factory result. The prototype does not demonstrate end-to-end integer factorization, change the asymptotic exponent, or establish practical costs for RSA-1024 or RSA-2048. The benchmark uses seeded polynomial fixtures, not sampled RSA keys. The measured result is evidence about the prototype's relation-collection stage.
+
+\paragraph{Artifacts and disclosure.}
+The \href{https://github.com/lhemerly/adelic-batch-nfs}{project repository} provides the benchmark artifacts and \href{https://github.com/lhemerly/adelic-batch-nfs/blob/e13ee8befb5685dc8d515375742ae5ec0e35ed3a/theory/lean/ATFan.lean}{machine-checked Lean source}. Google Neon assisted in developing the research artifacts and manuscript. GPT-6.2 Astra assisted with the formal proof, which was checked by Lean.
 
 \begin{thebibliography}{9}
 \bibitem{BL14} D.~J. Bernstein and T. Lange, ``Batch NFS,'' \emph{SAC 2014}, LNCS 8781, pp.~38--58, 2014. \url{https://cr.yp.to/factorization/batchnfs-20141109.pdf}
